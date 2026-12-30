@@ -11,6 +11,12 @@ dist/
 .env.*
 !.env.example
 
+# Keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+
 # Logs
 *.log
 npm-debug.log*

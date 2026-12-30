@@ -1,46 +1,111 @@
 # RADAR
 
-RADAR is a Telegram-first, read-only wallet activity tracker for Robinhood Chain. The first demo takes one public address and returns supported activity from the last 72 hours with transaction evidence and clear coverage/freshness.
+Read-only Telegram monitor for public wallet activity on Robinhood Chain.
 
-## Chain concepts
+[![CI](https://github.com/hanzlahsfc/RADAR/actions/workflows/ci.yml/badge.svg)](https://github.com/hanzlahsfc/RADAR/actions/workflows/ci.yml)
 
-An EVM transaction is an action submitted to the network. Its receipt records success/failure and emitted logs. Native ETH is carried on top-level transactions; ERC-20 transfers are typically Transfer logs. An indexer reads bounded ranges, verifies evidence and block hashes, stores facts and advances a cursor to resume. A reorg replaces recent blocks; comparing hashes identifies events to retract and replay.
+RADAR watches public addresses from a private Telegram chat and reports supported on-chain activity with transaction evidence, freshness, and coverage limits. It never asks for a seed phrase or private key, never trades, and never takes custody.
 
-A transfer alone does not prove a purchase. A watched address does not prove ownership. Internal transfers need separate trace coverage.
+![Local unit tests, fixture verification, and worker health check](docs/assets/local-checks.png)
 
-## Architecture
+## Features
 
-RADAR is a single TypeScript package on Node.js with two processes that share a PostgreSQL database through Drizzle ORM.
+- Private-chat commands to watch, list, pause, resume, and remove up to five public addresses
+- `/recent` returns supported activity from the last 72 hours, or reports incomplete coverage instead of a false empty timeline
+- Worker indexes native ETH transfers and ERC-20 `Transfer` logs, stores checkpoints, and detects chain reorganizations
+- Stored alert rules are evaluated against indexed events and queued in a database outbox for Telegram delivery
+- `/status` reports watch counts, pending alerts, and indexing freshness
+- `/health/live` and `/health/ready` endpoints on both the bot and worker processes
+- Amounts stay exact base-unit integers; untrusted token labels are sanitized before display
 
-- **Bot:** The grammY Telegram bot in `src/bot/` handles watch management and queries. `src/http/server.ts` uses Fastify to serve health checks and an optional Telegram webhook.
-- **Worker:** `src/entrypoints/worker.ts` runs live indexing, historical backfills and alert delivery on separate schedulers.
-- **Chain and indexing:** `src/chain/` reads chain data through viem and decodes native ETH transfers, ERC-20 transfers and verified token launches. `src/indexer/` stores events and checkpoints in the same transaction and detects chain reorganizations.
-- **Alerts:** `src/alerts/` evaluates alert rules, queues matching events in a database outbox and delivers them to Telegram.
+A transfer is not labeled a purchase. A watched address does not prove ownership. Internal or trace-derived transfers are not supported.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for more detail.
+## Tech stack
 
-## Testing
+| Layer | Choice |
+| --- | --- |
+| Runtime | Node.js 22, TypeScript, pnpm |
+| Telegram | grammY |
+| HTTP | Fastify |
+| Chain reads | viem |
+| Database | PostgreSQL 16, Drizzle ORM |
+| Config / logs | Zod, Pino |
+| Tests | Vitest |
 
-Tests use Vitest and are split into unit, integration and end-to-end suites.
+Bot and worker are separate processes that share one PostgreSQL database. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Quick start
+
+Requirements: Node.js 22.23.3 (see `.nvmrc`), pnpm 11.13.1, and PostgreSQL 16.
 
 ```bash
-pnpm test              # Unit tests in tests/unit (offline)
-pnpm verify:fixtures   # Check decoding against committed fixtures (offline)
-pnpm test:integration  # Integration tests against PostgreSQL
-pnpm test:e2e          # Local end-to-end flow against PostgreSQL
-pnpm test:all          # Run all three test suites
-pnpm typecheck         # TypeScript checks
-pnpm lint              # ESLint
+cp .env.example .env
+docker compose up -d postgres
+pnpm install --frozen-lockfile
+pnpm db:migrate
 ```
 
-Integration and end-to-end tests need PostgreSQL; start it with `docker compose up -d postgres`. The integration tests use `TEST_DATABASE_URL`, then `DATABASE_URL`, and default to the local Docker database on port 5433. Use a disposable database for testing.
+`.env.example` uses empty placeholders for secrets. Copy it to `.env` and fill in values locally. Never commit `.env`.
 
-The end-to-end tests cover indexing, alert thresholds, duplicate prevention, paused watches and provider outages. `pnpm verify:network` runs a separate read-only check against the configured chain providers. GitHub Actions runs the checks, all test suites and the build; see [.github/workflows/ci.yml](.github/workflows/ci.yml).
+Offline checks need no Telegram or chain credentials:
 
-## Setup
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm verify:fixtures
+pnpm build
+```
 
-Use Node 22.23.3 and pnpm 11.13.1. Copy .env.example to .env; start PostgreSQL 16 with docker compose up -d postgres; run pnpm install --frozen-lockfile and pnpm db:migrate.
+## Configuration
 
-Offline commands require no Telegram or chain credentials: pnpm typecheck, pnpm lint, pnpm format:check, pnpm test, pnpm verify:fixtures and pnpm build. PostgreSQL suites are pnpm test:integration and pnpm test:e2e. Run bot/worker with pnpm dev:bot and pnpm dev:worker.
+Runtime settings come from environment variables. The example file documents the local defaults.
 
-See docs/NETWORK_VERIFICATION.md and docs/COVERAGE.md. Blockscout documents a key-required PRO API for Robinhood Chain; a sampled authenticated 72-hour walk and token-only receipt comparison passed. Live cap/retention samples, exact bounded event comparisons and finalized-to-Ethereum evidence are recorded. Live indexing remains disabled while the controlled Telegram demo is prepared; broader coverage needs cap splitting and further samples.
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string. Required for migrate, bot, worker, and database tests. |
+| `TELEGRAM_BOT_TOKEN` | Bot token from BotFather. Required to run the bot. |
+| `TELEGRAM_TRANSPORT` | `polling` for local development, `webhook` for production. |
+| `TELEGRAM_WEBHOOK_SECRET` | Required when transport is `webhook`. |
+| `PUBLIC_BASE_URL` | HTTPS base URL for webhook registration. |
+| `CHAIN_ID` / `RPC_HTTP_URL` | Leave empty for offline mode. Both are required to enable chain reads. |
+| `EXPLORER_API_KEY` | Blockscout PRO key for historical activity. Keep it in `.env` only. |
+| `HISTORY_PROVIDER` | `explorer`, `rpc`, or `disabled`. |
+| `FINALITY_MODE` / `FINALITY_VERIFIED` | Live indexing stays off until finality is documented and `FINALITY_VERIFIED=true`. |
+
+The local Compose database listens on host port `5433` with the credentials in `docker-compose.yml`. Use a different `DATABASE_URL` for any shared or production database.
+
+## Run
+
+```bash
+pnpm dev:bot      # Telegram bot + HTTP health server
+pnpm dev:worker   # Indexer, backfill, and alert delivery
+```
+
+The bot needs `TELEGRAM_BOT_TOKEN` and `DATABASE_URL`. The worker needs `DATABASE_URL`. With no chain configured, the worker starts in offline foundation mode and live indexing stays disabled.
+
+Production images are defined in the `Dockerfile` (`bot` and `worker` targets). Apply migrations with `pnpm db:migrate` before starting either process.
+
+## Tests
+
+```bash
+pnpm test              # Unit tests (offline)
+pnpm verify:fixtures   # Decode committed fixtures (offline)
+pnpm test:integration  # PostgreSQL integration tests
+pnpm test:e2e          # Deterministic local end-to-end flow
+pnpm test:all          # Unit, integration, and end-to-end
+```
+
+Integration and end-to-end tests need PostgreSQL. They use `TEST_DATABASE_URL`, then `DATABASE_URL`, and otherwise default to the local Compose database on port 5433. Use a disposable database.
+
+`pnpm verify:network` is a separate read-only check against configured chain providers. GitHub Actions runs typecheck, lint, format, all test suites, fixture verification, and the production build.
+
+## Current limits
+
+- Live indexing stays disabled until chain ID, provider reads, history coverage, and finality are verified.
+- `/alerts` lists stored rules. Rule editing is not implemented yet, and `/watch` does not create default rules.
+- Pons launch alerts stay disabled until a factory deployment is verified.
+- Busy addresses can hit the explorer 10,000-record window; those intervals stay incomplete.
+- Live Telegram delivery has not been verified in this repository.
+
+Coverage details: [docs/COVERAGE.md](docs/COVERAGE.md). Provider checks: [docs/NETWORK_VERIFICATION.md](docs/NETWORK_VERIFICATION.md). Operations: [docs/RUNBOOK.md](docs/RUNBOOK.md).
